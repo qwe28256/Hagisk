@@ -1,0 +1,198 @@
+##################################
+# Hagisk app internal scripts
+##################################
+
+# $1 = delay
+# $2 = command
+run_delay() {
+  (sleep $1; $2)&
+}
+
+# $1 = version string
+# $2 = version code
+env_check() {
+  return 0
+}
+
+# $1 = dir to copy
+# $2 = destination (optional)
+cp_readlink() {
+  if [ -z $2 ]; then
+    cd $1
+  else
+    cp -af $1/. $2
+    cd $2
+  fi
+  for file in *; do
+    if [ -L $file ]; then
+      local full=$(readlink -f $file)
+      rm $file
+      cp -af $full $file
+    fi
+  done
+  chmod -R 755 .
+  cd /
+}
+
+# $1 = install dir
+fix_env() {
+  # Cleanup and make dirs
+  rm -rf $HAGISKBIN/*
+  mkdir -p $HAGISKBIN 2>/dev/null
+  chmod 700 /data/adb
+  cp_readlink $1 $HAGISKBIN
+  rm -rf $1
+  chown -R 0:0 $HAGISKBIN
+}
+
+# Disabled in Hagisk for safety (never write block partitions)
+direct_install() {
+  echo "! Block/boot flashing is disabled in Hagisk"
+  return 1
+}
+
+run_uninstaller() {
+  echo "! Block/boot uninstaller is disabled in Hagisk"
+  return 1
+}
+
+restore_imgs() {
+  echo "! Block/boot restore is disabled in Hagisk"
+  return 1
+}
+
+post_ota() {
+  echo "! Post-OTA slot switching is disabled in Hagisk"
+  return 1
+}
+
+# $1 = APK
+# $2 = package name
+adb_pm_install() {
+  local tmp=/data/local/tmp/temp.apk
+  cp -f "$1" $tmp
+  chmod 644 $tmp
+  su 2000 -c pm install -g $tmp || pm install -g $tmp || su 1000 -c pm install -g $tmp
+  local res=$?
+  rm -f $tmp
+  if [ $res = 0 ]; then
+    appops set "$2" REQUEST_INSTALL_PACKAGES allow
+  fi
+  return $res
+}
+
+check_boot_ramdisk() {
+  # Create boolean ISAB
+  ISAB=true
+  [ -z $SLOT ] && ISAB=false
+
+  # If we are A/B, then we must have ramdisk
+  $ISAB && return 0
+
+  # If we are using legacy SAR, but not A/B, assume we do not have ramdisk
+  if $LEGACYSAR; then
+    # Override recovery mode to true
+    RECOVERYMODE=true
+    return 1
+  fi
+
+  return 0
+}
+
+check_encryption() {
+  if $ISENCRYPTED; then
+    if [ $SDK_INT -lt 24 ]; then
+      CRYPTOTYPE="block"
+    else
+      # First see what the system tells us
+      CRYPTOTYPE=$(getprop ro.crypto.type)
+      if [ -z $CRYPTOTYPE ]; then
+        # If not mounting through device mapper, we are FBE
+        if grep ' /data ' /proc/mounts | grep -qv 'dm-'; then
+          CRYPTOTYPE="file"
+        else
+          # We are either FDE or metadata encryption (which is also FBE)
+          CRYPTOTYPE="block"
+          grep -q ' /metadata ' /proc/mounts && CRYPTOTYPE="file"
+        fi
+      fi
+    fi
+  else
+    CRYPTOTYPE="N/A"
+  fi
+}
+
+printvar() {
+  eval echo $1=\$$1
+}
+
+run_action() {
+  local MODID="$1"
+  cd "/data/adb/modules/$MODID"
+  sh ./action.sh
+  local RES=$?
+  cd /
+  return $RES
+}
+
+##########################
+# Non-root util_functions
+##########################
+
+mount_partitions() {
+  [ "$(getprop ro.build.ab_update)" = "true" ] && SLOT=$(getprop ro.boot.slot_suffix)
+  # Check whether non rootfs root dir exists
+  SYSTEM_AS_ROOT=false
+  grep ' / ' /proc/mounts | grep -qv 'rootfs' && SYSTEM_AS_ROOT=true
+
+  LEGACYSAR=false
+  grep ' / ' /proc/mounts | grep -q '/dev/root' && LEGACYSAR=true
+}
+
+get_flags() {
+  KEEPVERITY=$SYSTEM_AS_ROOT
+  ISENCRYPTED=false
+  [ "$(getprop ro.crypto.state)" = "encrypted" ] && ISENCRYPTED=true
+  KEEPFORCEENCRYPT=$ISENCRYPTED
+  if [ -n "$(getprop ro.boot.vbmeta.device)" -o -n "$(getprop ro.boot.vbmeta.size)" ]; then
+    PATCHVBMETAFLAG=false
+  elif getprop ro.product.ab_ota_partitions | grep -wq vbmeta; then
+    PATCHVBMETAFLAG=false
+  else
+    PATCHVBMETAFLAG=true
+  fi
+  [ -z $RECOVERYMODE ] && RECOVERYMODE=false
+  [ -z $VENDORBOOT ] && VENDORBOOT=false
+}
+
+run_migrations() { return; }
+
+grep_prop() { return; }
+
+#############
+# Initialize
+#############
+
+app_init() {
+  mount_partitions >/dev/null
+  RAMDISKEXIST=false
+  check_boot_ramdisk && RAMDISKEXIST=true
+  get_flags >/dev/null
+  run_migrations >/dev/null
+  check_encryption
+
+  # Dump variables
+  printvar SLOT
+  printvar SYSTEM_AS_ROOT
+  printvar RAMDISKEXIST
+  printvar ISAB
+  printvar CRYPTOTYPE
+  printvar PATCHVBMETAFLAG
+  printvar LEGACYSAR
+  printvar RECOVERYMODE
+  printvar KEEPVERITY
+  printvar KEEPFORCEENCRYPT
+  printvar VENDORBOOT
+}
+
+export BOOTMODE=true

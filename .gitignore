@@ -1,0 +1,24 @@
+out
+*.zip
+*.jks
+*.apk
+*.log
+/config.prop
+/notes.md
+
+# Built binaries
+native/out
+native/obj
+tools/elf-cleaner/target
+
+# Gradle build outputs
+app/build
+app/*/build
+app/.gradle
+app/buildSrc/.gradle
+build
+
+# Android Studio
+*.iml
+.idea
+hagisk.keystore
